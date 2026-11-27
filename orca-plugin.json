@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "id": "erda-issues",
+  "name": "Erda Issues",
+  "version": "0.2.14",
+  "description": "浏览和新建 Erda 事项，交给 Orca Agent，验证后回写状态。",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "erda-issues",
+        "title": "Erda Issues",
+        "icon": "bug",
+        "entry": "src/panel.html",
+        "ui": "html"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "secrets:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:create" },
+    { "kind": "agent:launch" }
+  ]
+}

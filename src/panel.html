@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Erda 事项</title>
+<link rel="stylesheet" href="./panel.css">
+<script type="module" src="./panel.js"></script>
+</head>
+<body>
+<header class="row"><h1>Erda 事项</h1><button id="settings-toggle" class="quiet" hidden>连接设置</button></header>
+<div id="project-context" class="project-context" hidden>
+  <strong id="project-name"></strong><span id="project-id" class="ticket-id muted"></span>
+</div>
+<p id="feedback" role="status">正在读取连接…</p>
+<form id="settings" hidden>
+  <label>Erda 机构标识<input id="org" required maxlength="63" autocomplete="off"></label>
+  <label>项目 ID<input id="project" required inputmode="numeric" maxlength="16" autocomplete="off"></label>
+  <label>Erda 账号<input id="account" required maxlength="256" autocomplete="off"></label>
+  <label>Erda 密码<input id="password" type="password" required maxlength="512" autocomplete="off"></label>
+  <button class="primary" type="submit">验证并保存</button>
+</form>
+<section id="queue" hidden>
+  <div id="issue-tabs" role="tablist" aria-label="事项类型">
+    <button id="tab-all" type="button" role="tab" data-tab="ALL" aria-selected="false" aria-controls="issue-results" tabindex="-1">全部</button>
+    <button id="tab-task" type="button" role="tab" data-tab="TASK" aria-selected="false" aria-controls="issue-results" tabindex="-1">任务</button>
+    <button id="tab-requirement" type="button" role="tab" data-tab="REQUIREMENT" aria-selected="false" aria-controls="issue-results" tabindex="-1">需求</button>
+    <button id="tab-bug" type="button" role="tab" data-tab="BUG" aria-selected="true" aria-controls="issue-results">缺陷</button>
+  </div>
+  <div id="issue-results" role="tabpanel" aria-labelledby="tab-bug">
+    <div class="row">
+      <span id="total" class="queue-summary"></span>
+      <div class="queue-actions">
+        <button id="refresh" class="quiet" type="button">刷新列表</button>
+        <div id="create-control">
+          <button id="new-issue" class="primary" type="button">新建</button>
+          <div id="create-types" aria-label="选择事项类型" role="group" hidden>
+            <button type="button" data-create="REQUIREMENT">需求</button>
+            <button type="button" data-create="TASK">任务</button>
+            <button type="button" data-create="BUG">缺陷</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <form id="search-form">
+      <label class="search-query">搜索事项<input id="query" type="search" placeholder="标题或编号" maxlength="150"></label>
+      <label>状态<select id="filter"></select></label>
+      <div id="assignee-picker"></div>
+      <button type="submit">搜索</button>
+    </form>
+    <p id="members-status" class="muted" role="status" hidden></p>
+    <ul id="results" aria-label="事项列表"></ul>
+    <div id="paging" class="row"><button id="previous" class="quiet">上一页</button><span id="page" class="muted"></span><button id="next" class="quiet">下一页</button></div>
+  </div>
+</section>
+<section id="creation" aria-labelledby="creation-title" hidden>
+  <div class="row"><h2 id="creation-title"></h2><button id="create-back" type="button" class="quiet">返回列表</button></div>
+  <div id="creation-notice" hidden>
+    <p id="creation-message" role="status"></p>
+    <button id="create-link" type="button" class="quiet">打开 Erda ↗</button>
+  </div>
+  <form id="create-form" hidden>
+    <div id="create-fields"></div>
+    <div class="row">
+      <button id="create-web" type="button" class="quiet">转到 Erda 网页 ↗</button>
+      <button id="create-submit" type="submit" class="primary"></button>
+    </div>
+  </form>
+</section>
+<section id="item" hidden>
+  <div class="row"><button id="back" class="quiet">← 返回列表</button><button id="detail-refresh" class="quiet">刷新详情</button></div>
+  <div class="issue-overview">
+    <div class="row"><p id="issue-id" class="muted ticket-id"></p><span id="status" class="status-chip"></span></div>
+    <h2 id="title"></h2>
+    <div class="row issue-actions">
+      <button id="original" class="quiet">打开 Erda 原单 ↗</button>
+      <button id="start" class="workflow-action" hidden>标记为进行中</button>
+    </div>
+  </div>
+  <dl id="metadata" aria-label="事项信息" hidden></dl>
+  <div class="area">
+    <h3 id="description-label">问题描述</h3>
+    <div id="description" aria-labelledby="description-label"></div>
+  </div>
+  <div class="area">
+    <h3>交给 Agent</h3>
+    <div class="row"><span id="workspace" class="muted"></span><button id="refresh-workspace" class="quiet">刷新目标</button></div>
+    <label>Agent<select id="agent"></select></label>
+    <div class="creation-grid">
+      <label>模型<select id="agent-model"><option value="">沿用 Orca 配置</option></select></label>
+      <label>思考级别<select id="agent-effort"><option value="">沿用模型配置</option></select></label>
+    </div>
+    <div class="row"><span id="model-status" class="muted" role="status"></span><button id="refresh-models" type="button" class="quiet">刷新模型</button></div>
+    <label class="check"><input id="new-worktree" type="checkbox">新建 Worktree</label>
+    <label id="worktree-target" hidden>Git 仓库<select id="worktree-repo"></select></label>
+    <p id="worktree-note" class="muted" role="status" hidden></p>
+    <div class="agent-actions">
+      <button id="dispatch" class="primary" type="button">发送到 Agent</button>
+      <button id="draft" class="workflow-action" type="button">打开为草稿</button>
+    </div>
+    <p id="receipt" class="muted" aria-live="polite"></p>
+    <label id="manual-draft" hidden>待发送草稿<textarea id="draft-text" rows="8"></textarea></label>
+  </div>
+  <div class="area">
+    <h3>验证与回写</h3>
+    <p id="resolve-status" class="muted"></p>
+    <form id="resolve-form" hidden>
+      <label>实际验证结果（选填）<textarea id="evidence" rows="3" maxlength="3000"></textarea></label>
+      <label class="check"><input id="confirm" type="checkbox" required>我已核对验证结果，同意回写 Erda</label>
+      <button id="resolve" class="workflow-action" type="submit" disabled>标记为已解决</button>
+    </form>
+  </div>
+</section>
+</body>
+</html>
