@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer'
 import { fillAgentDraft } from './agent-draft.mjs'
 import { agentModelOptions, modelLaunchArgs } from './model-options.mjs'
 
-function cli() {
+export function orcaCli() {
   if (process.env.ORCA_CLI_COMMAND) return process.env.ORCA_CLI_COMMAND
   const marker = '/Orca.app/Contents/'
   const prefix = process.execPath.indexOf(marker)
@@ -18,7 +18,7 @@ export function imageSource(mime, bytes) {
 
 export function orcaCommand(args, timeout) {
   return new Promise((resolve, reject) => {
-    execFile(cli(), [...args, '--environment', 'local', '--json'], { timeout, maxBuffer: 1024 * 1024 }, (_error, stdout) => {
+    execFile(orcaCli(), [...args, '--environment', 'local', '--json'], { timeout, maxBuffer: 1024 * 1024 }, (_error, stdout) => {
       // Do not forward subprocess errors: they may include the issue text from argv.
       try { resolve(JSON.parse(stdout)) } catch { reject(new Error('Orca 未返回启动回执。')) }
     })
@@ -43,10 +43,11 @@ export function launchReceipt(reply) {
   const { outcome, prompt } = reply.result ?? {}
   if (typeof outcome?.handle !== 'string') throw new Error('Orca 未返回会话编号，请检查当前工作区。')
   return { handle: outcome.handle, surface: outcome.kind === 'structured' ? 'chat' : 'terminal',
-    delivered: prompt?.outcome === 'journaled' || prompt?.outcome === 'handed-to-terminal' }
+    delivered: prompt?.outcome === 'journaled' || prompt?.outcome === 'handed-to-terminal',
+    ...(typeof outcome.sessionId === 'string' && { sessionId: outcome.sessionId }) }
 }
 
-export const readAgentModels = (input, signal) => agentModelOptions(cli(), input, signal)
+export const readAgentModels = (input, signal) => agentModelOptions(orcaCli(), input, signal)
 
 export function agentLaunchArgs(input) {
   return ['launch', '--agent', input.agent, '--worktree', input.workspaceId, '--focus', ...modelLaunchArgs(input), `--prompt=${input.prompt}`]
@@ -67,8 +68,12 @@ export async function openAgentDraft(input, signal, launch = command, fill = fil
   catch { return { kind: 'manual', opened: false, prompt: input.prompt } }
   const outcome = reply?.result?.outcome
   const opened = reply?.ok === true && outcome?.kind === 'structured'
-  if (opened && !signal?.aborted && await fill(cli(), { worktreeId: reply.result.worktreeId, sessionId: outcome.sessionId }, input.prompt, signal)) {
-    return { kind: 'filled' }
+  const identity = reply?.ok && typeof outcome?.handle === 'string' ? {
+    handle: outcome.handle, surface: opened ? 'chat' : 'terminal',
+    ...(typeof outcome.sessionId === 'string' && { sessionId: outcome.sessionId }),
+  } : {}
+  if (opened && !signal?.aborted && await fill(orcaCli(), { worktreeId: reply.result.worktreeId, sessionId: outcome.sessionId }, input.prompt, signal)) {
+    return { kind: 'filled', ...identity }
   }
-  return { kind: 'manual', opened, prompt: input.prompt }
+  return { kind: 'manual', opened, prompt: input.prompt, ...identity }
 }

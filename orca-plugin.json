@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "erda-issues",
   "name": "Erda Issues",
-  "version": "0.2.14",
+  "version": "0.2.16",
   "description": "浏览和新建 Erda 事项，交给 Orca Agent，验证后回写状态。",
   "engines": {
     "orca": ">=1.4.259"
@@ -24,7 +24,10 @@
   "capabilities": [
     { "kind": "secrets:own" },
     { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "storage:own" },
     { "kind": "workspace:create" },
+    { "kind": "agent:read" },
     { "kind": "agent:launch" }
   ]
 }

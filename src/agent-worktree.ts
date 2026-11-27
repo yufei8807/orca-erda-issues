@@ -21,10 +21,24 @@ export async function availableWorktreeRepos(workspaceId: string): Promise<Local
 export async function agentWorktreeState(id: string, run = orcaCommand): Promise<'present' | 'deleted' | 'unknown'> {
   if (typeof id !== 'string' || !id || id.length > 4096) throw new ErdaError('工作区编号无效。')
   try {
-    const reply = await run(['worktree', 'list', '--limit', '10000'], 7000) as Reply<{ worktrees: { id: string }[]; truncated: boolean; totalCount: number }>
+    // Launch receipts use raw workspace ids; the plugin host list often uses identity:<key>.
+    // Let Orca resolve the selector instead of comparing two different address formats.
+    const shown = await run(['worktree', 'show', '--worktree', id], 7000) as Reply<{ worktree?: { id?: string } }>
+    if (shown.ok && shown.result?.worktree?.id) return 'present'
+    if (shown.error?.code !== 'selector_not_found') return 'unknown'
+    // Folder workspaces are not in worktree list; their exact lookup is authoritative.
+    if (/^(?:id:)?folder:/.test(id)) return 'deleted'
+    const reply = await run(['worktree', 'list', '--limit', '10000'], 7000) as Reply<{
+      worktrees: { id: string; hostId?: string; identity?: { key?: string } }[]; truncated: boolean; totalCount: number;
+      hostScope?: { hostIds: string[]; omittedHostIds: string[] };
+    }>
     if (!reply.ok || !Array.isArray(reply.result?.worktrees)) return 'unknown'
-    if (reply.result.worktrees.some(row => row.id === id)) return 'present'
-    if (reply.result.truncated !== false || reply.result.totalCount !== reply.result.worktrees.length) return 'unknown'
+    if (reply.result.worktrees.some(row => row.id === id || `id:${row.id}` === id
+      || (row.identity?.key && `identity:${row.identity.key}` === id))) return 'present'
+    if (reply.result.truncated !== false || reply.result.totalCount !== reply.result.worktrees.length
+      || !reply.result.hostScope?.hostIds.includes('local') || reply.result.hostScope.omittedHostIds.length
+      || reply.result.worktrees.some(row => row.hostId !== 'local')) return 'unknown'
+    if (!id.includes('::') && !id.startsWith('identity:wt2:local:')) return 'unknown'
     return 'deleted'
   } catch { return 'unknown' }
 }

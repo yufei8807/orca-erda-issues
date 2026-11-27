@@ -102,6 +102,16 @@
     <label id="manual-draft" hidden>待发送草稿<textarea id="draft-text" rows="8"></textarea></label>
   </div>
   <div class="area">
+    <div class="row"><h3>关联会话</h3><button id="refresh-sessions" type="button" class="quiet">刷新会话</button></div>
+    <p id="sessions-status" class="muted" role="status"></p>
+    <ul id="linked-sessions" aria-label="关联会话"></ul>
+    <button id="show-session-link" type="button" class="quiet">关联已有会话</button>
+    <form id="session-link-form" hidden>
+      <label>当前工作区会话<select id="session-candidate"></select></label>
+      <button id="link-session" type="submit" class="workflow-action">关联此会话</button>
+    </form>
+  </div>
+  <div class="area">
     <h3>验证与回写</h3>
     <p id="resolve-status" class="muted"></p>
     <form id="resolve-form" hidden>

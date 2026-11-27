@@ -8,6 +8,7 @@ test('only reports delivery if confirmed by Orca launch receipt', () => {
     { handle: 'chat-1', surface: 'chat', delivered: true })
   assert.deepEqual(launchReceipt({ ok: true, result: { outcome: { kind: 'terminal', handle: 'term-1' },
     prompt: { outcome: 'not-delivered' } } }), { handle: 'term-1', surface: 'terminal', delivered: false })
+  assert.equal(launchReceipt({ ok: true, result: { outcome: { ...outcome, sessionId: 'session-1' } } }).sessionId, 'session-1')
   assert.throws(() => launchReceipt({ ok: false, error: { data: { operationId: 'op-1' } } }), /勿直接重复发送/)
 })
 
@@ -15,7 +16,7 @@ test('draft opens a blank chat and never supplies the actual prompt to the launc
   const input = { agent: 'claude', workspaceId: 'ws', prompt: '任务\n第二行' }
   const launch = async (args: string[]) => {
     assert.deepEqual(args, ['launch', '--agent', 'claude', '--worktree', 'ws', '--surface', 'chat', '--focus'])
-    return { ok: true, result: { worktreeId: 'ws', outcome: { kind: 'structured', sessionId: 'session' } } }
+    return { ok: true, result: { worktreeId: 'ws', outcome: { kind: 'structured', sessionId: 'session', handle: 'chat-1' } } }
   }
   let fills = 0
   const result = await openAgentDraft(input, undefined, launch, async (_cli, target, text) => {
@@ -24,8 +25,9 @@ test('draft opens a blank chat and never supplies the actual prompt to the launc
     assert.equal(text, input.prompt)
     return true
   })
-  assert.deepEqual(result, { kind: 'filled' })
-  assert.deepEqual(await openAgentDraft(input, undefined, launch, async () => false), { kind: 'manual', opened: true, prompt: input.prompt })
+  assert.deepEqual(result, { kind: 'filled', sessionId: 'session', surface: 'chat', handle: 'chat-1' })
+  assert.deepEqual(await openAgentDraft(input, undefined, launch, async () => false),
+    { kind: 'manual', opened: true, prompt: input.prompt, sessionId: 'session', surface: 'chat', handle: 'chat-1' })
   assert.deepEqual(await openAgentDraft(input, undefined, async () => ({ ok: true, result: { outcome: { kind: 'terminal' } } }),
     async () => { fills++; return true }), { kind: 'manual', opened: false, prompt: input.prompt })
   assert.equal(fills, 1)

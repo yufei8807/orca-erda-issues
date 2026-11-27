@@ -18,13 +18,17 @@ export type UploadedAttachment = { name: string; url: string; image: boolean }
 export type Detail = Summary & { content: string; target: State | null; workingTarget: State | null; url: string; severity: string;
   assignee: string; creator: string; createdAt: string; planStartedAt: string; planFinishedAt: string;
   startTime: string; finishTime: string; labels: string[] }
-export type LaunchReceipt = { handle: string; surface: 'chat' | 'terminal'; delivered: boolean; worktree?: string; worktreeId?: string }
+export type SessionIdentity = { sessionId?: string; handle?: string; surface?: 'chat' | 'terminal' }
+export type LaunchReceipt = { handle: string; surface: 'chat' | 'terminal'; delivered: boolean; worktree?: string; worktreeId?: string; sessionId?: string; associationWarning?: string }
+export type SessionLink = SessionIdentity & { id: string; agent: string; workspaceId: string; workspaceName: string; createdAt: string; mode: 'draft' | 'sent' | 'manual'; title: string; createdWorktree?: boolean }
+export type SessionLinkView = SessionLink & { workspaceState: 'present' | 'deleted' | 'unknown' }
+export type SessionCandidate = { sessionId: string; surface: 'chat' | 'terminal'; agent: string; title: string; workspaceId: string; workspaceName: string }
 export type WorktreeRepo = { id: string; name: string; base?: string; branchPrefix?: string }
 export type AgentTarget = { id: string; updatedAt: string; workspaceId: string; agent: Agent; worktreeRepo?: string; model?: string; effort?: string }
 export type AgentLaunchInput = { workspaceId: string; agent: string; prompt: string; model?: string; effort?: string }
 export type AgentModel = { id: string; name: string; efforts: Member[]; defaultEffort?: string }
 export type ModelOptions = { models: AgentModel[]; model?: string; effort?: string }
-export type DraftReceipt = ({ kind: 'filled' } | { kind: 'manual'; prompt: string; opened: boolean }) & { worktree?: string; worktreeId?: string }
+export type DraftReceipt = ({ kind: 'filled' } | { kind: 'manual'; prompt: string; opened: boolean }) & SessionIdentity & { worktree?: string; worktreeId?: string; associationWarning?: string }
 export type Queue = { issues: Summary[]; total: number; page: number; pageSize: number; states: State[] }
 export type Transition = { id: string; updatedAt: string; state: string; target: string }
 export type Approval = Transition & { evidence?: string; confirmed: boolean }
@@ -51,6 +55,10 @@ declare module 'orca' {
     'erda.models': { input: { workspaceId: string; agent: Agent }; output: Result<ModelOptions> }
     'erda.dispatch': { input: AgentTarget; output: Result<LaunchReceipt> }
     'erda.draft': { input: AgentTarget; output: Result<DraftReceipt> }
+    'erda.sessions': { input: { id: string }; output: Result<SessionLinkView[]> }
+    'erda.session-candidates': { input: { workspaceId: string }; output: Result<SessionCandidate[]> }
+    'erda.session-link': { input: { id: string; sessionId: string; workspaceId: string }; output: Result<null> }
+    'erda.session-open': { input: { id: string; linkId: string }; output: Result<null> }
     'erda.images': { input: { id: string; imageId: string }; output: Result<{ src: string }> }
     'erda.start': { input: Transition; output: Result<Detail> }
     'erda.resolve': { input: Approval; output: Result<Detail> }

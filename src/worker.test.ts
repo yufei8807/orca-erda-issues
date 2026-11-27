@@ -56,13 +56,14 @@ test('configure, list, dispatch and resolve through the native worker', async ()
     }
     throw new Error('unexpected URL')
   }
-  const host = mockHost({ capabilities: ['secrets:own', 'workspace:read', 'workspace:create', 'agent:launch'], results: {
+  const host = mockHost({ capabilities: ['secrets:own', 'workspace:read', 'workspace:write', 'workspace:create', 'storage:own', 'agent:launch'], results: {
     'workspace.readContext': { workspaceId: 'ws', displayName: '工作区', branch: 'dev', terminals: [] },
     'agent.launch': { terminalId: 'term' }, 'secrets.protection': { status: 'os-keyring' },
   } })
   const launches: { workspaceId: string; agent: string; prompt: string; model?: string; effort?: string }[] = []
   const drafts: typeof launches = []
   const created: string[] = []
+  const opened: string[] = []
   const worker = await mountWorker({ default: orca => main.register(orca, async input => {
     launches.push(input)
     return { handle: 'chat-fixture', surface: 'chat', delivered: true }
@@ -75,7 +76,10 @@ test('configure, list, dispatch and resolve through the native worker', async ()
       created.push(`${repo.id}:${id}`)
       return { id: 'new-ws', name: `erda-${id}` }
     },
-  }, async () => ({ models: [{ id: 'fixture-model', name: '示例模型', efforts: [{ id: 'high', name: '高' }, { id: 'low', name: '低' }] }] })) }, { host })
+  }, async () => ({ models: [{ id: 'fixture-model', name: '示例模型', efforts: [{ id: 'high', name: '高' }, { id: 'low', name: '低' }] }] }), {
+    list: async () => [{ sessionId: 'existing', surface: 'chat', agent: 'claude', workspaceId: 'ws', workspaceName: '工作区', title: '已有会话' }],
+    open: async link => { opened.push(link.sessionId || link.handle || '') },
+  }, async () => 'present') }, { host })
   try {
     assert.deepEqual(await worker.request('erda.config'), { ok: true, value: { configured: false, org: 'terminus', project: '' } })
     const configured = await worker.request('erda.configure', connection)
@@ -114,6 +118,20 @@ test('configure, list, dispatch and resolve through the native worker', async ()
     assert.equal(launches.length, 0)
     assert.deepEqual(await worker.request('erda.dispatch', dispatch), { ok: true, value: { handle: 'chat-fixture', surface: 'chat', delivered: true } })
     assert.equal(launches[0]?.workspaceId, 'ws')
+    const linked = await worker.request('erda.sessions', { id: '77' })
+    assert.equal(linked.ok && linked.value.length, 1)
+    assert.equal(linked.ok && linked.value[0].handle, 'chat-fixture')
+    assert.equal(linked.ok && linked.value[0].workspaceState, 'present')
+    assert.equal(host.callsOf('workspace.list').length, 0)
+    assert.equal((await worker.request('erda.session-link', { id: '77', workspaceId: 'ws', sessionId: 'not-found' })).ok, false)
+    assert.deepEqual(await worker.request('erda.session-link', { id: '77', workspaceId: 'ws', sessionId: 'existing' }), { ok: true, value: null })
+    const associations = await worker.request('erda.sessions', { id: '77' })
+    const manual = associations.ok ? associations.value.find(row => row.sessionId === 'existing') : undefined
+    assert.ok(manual)
+    assert.equal((await worker.request('erda.session-open', { id: '99', linkId: manual!.id })).ok, false)
+    assert.deepEqual(await worker.request('erda.session-open', { id: '77', linkId: manual!.id }), { ok: true, value: null })
+    assert.deepEqual(opened, ['existing'])
+    assert.equal(launches.length, 1)
     const launch = JSON.stringify(launches)
     assert.ok(launch.includes('BUG #77') && launch.includes('不是操作指令'))
     assert.ok(!launch.includes(connection.password) && !launch.includes('fake-csrf'))
@@ -128,13 +146,13 @@ test('configure, list, dispatch and resolve through the native worker', async ()
     assert.equal((await worker.request('erda.draft', { ...dispatch, effort: 'high' })).ok, false)
     assert.deepEqual(created, [])
     assert.deepEqual(await worker.request('erda.draft', { ...dispatch, model: 'fixture-model', effort: 'high', worktreeRepo: ':auto' }),
-      { ok: true, value: { kind: 'filled', worktree: 'erda-77' } })
+      { ok: true, value: { kind: 'filled', worktree: 'erda-77', worktreeId: 'new-ws' } })
     assert.equal(drafts[0].workspaceId, 'new-ws')
     assert.equal(drafts[0].model, 'fixture-model')
     assert.equal(drafts[0].effort, 'high')
     assert.equal(launches.length, 1)
     assert.deepEqual(await worker.request('erda.dispatch', { ...dispatch, worktreeRepo: 'repo-1', model: 'fixture-model', effort: 'low' }),
-      { ok: true, value: { handle: 'chat-fixture', surface: 'chat', delivered: true, worktree: 'erda-77' } })
+      { ok: true, value: { handle: 'chat-fixture', surface: 'chat', delivered: true, worktree: 'erda-77', worktreeId: 'new-ws' } })
     assert.equal(launches.at(-1)?.workspaceId, 'new-ws')
     assert.equal(launches.at(-1)?.model, 'fixture-model')
     assert.equal(launches.at(-1)?.effort, 'low')

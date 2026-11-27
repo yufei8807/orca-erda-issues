@@ -49,8 +49,10 @@ function buttons() {
   $('agent-model').disabled = busy || !modelsReady
   $('agent-effort').disabled = busy || !modelsReady || !$('agent-model').value || !modelChoices.find(row => row.id === $('agent-model').value)?.efforts.length
   $('refresh-models').disabled = busy || !destination || !$('agent').value
-  $('dispatch').disabled = noAgentTarget || lastLaunch?.id === item?.id && !!lastLaunch?.receipt
+  $('dispatch').disabled = noAgentTarget || lastLaunch?.id === item?.id && lastLaunch?.blockSend === true
   $('draft').disabled = noAgentTarget
+  $('show-session-link').disabled = busy || !destination || !item
+  $('link-session').disabled = busy || !$('session-candidate').value
   $('resolve').disabled = busy || !item?.target || !item.updatedAt || !$('confirm').checked
   $('filter').disabled = busy || !batch
   assigneePicker.disabled = busy || !membersReady
@@ -63,7 +65,11 @@ async function run(action) {
   feedback()
   try { await action() }
   catch (error) { feedback(error instanceof Error ? error.message : '操作未完成，请重试。', true) }
-  finally { busy = false; buttons() }
+  finally {
+    busy = false
+    buttons()
+    if (pendingLaunchCheck) { pendingLaunchCheck = false; void syncLaunchState() }
+  }
 }
 function showProject() {
   const active = config
@@ -264,8 +270,86 @@ function renderIssue(next) {
   text('receipt', lastLaunch?.id === next.id ? lastLaunch.message : '')
   $('manual-draft').hidden = true
   $('draft-text').value = ''
+  $('linked-sessions').replaceChildren()
+  $('session-link-form').hidden = true
+  $('session-candidate').replaceChildren()
+  text('sessions-status', '正在读取关联会话…')
   renderDescription(next)
   view('item')
+}
+async function syncLaunchState() {
+  if (busy) { pendingLaunchCheck = true; return }
+  if (launchCheck) return launchCheck
+  const previous = lastLaunch
+  const id = previous?.receipt?.worktreeId
+  if (!id) return
+  launchCheck = (async () => {
+    try {
+      const state = await request('erda.worktree-state', { id })
+      if (state !== 'deleted' || lastLaunch !== previous) return
+      lastLaunch = null
+      if (item?.id === previous.id) {
+        text('receipt', '原 Worktree 已删除，可以重新选择工作区并发送。')
+        resetWorktree()
+        buttons()
+      }
+    } catch { /* A missing connection is not evidence of deletion. Keep duplicate-send protection. */ }
+  })().finally(() => { launchCheck = null })
+  return launchCheck
+}
+window.addEventListener('focus', () => { void syncLaunchState() })
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void syncLaunchState() })
+window.orca.on?.('workspace.removed', () => { void syncLaunchState() })
+window.orca.on?.('workspace.changed', () => { void syncLaunchState() })
+async function loadSessions() {
+  const active = item
+  if (!active) return
+  try {
+    const links = await request('erda.sessions', { id: active.id })
+    if (item !== active) return
+    const states = { present: '', deleted: '工作区已删除', unknown: '工作区状态未确认' }
+    const rows = links.map(link => {
+      const row = document.createElement('li')
+      const heading = document.createElement('span')
+      heading.className = 'session-heading'
+      heading.textContent = `${link.agent} · ${link.mode === 'draft' ? '草稿' : link.mode === 'manual' ? '手动关联' : '已发送'}`
+      const detail = document.createElement('span')
+      detail.className = 'session-info'
+      detail.textContent = [link.workspaceName, date(link.createdAt), states[link.workspaceState]].filter(Boolean).join(' · ')
+      const open = document.createElement('button')
+      open.className = 'workflow-action'
+      open.type = 'button'
+      open.textContent = '打开原会话'
+      open.onclick = () => run(async () => {
+        await request('erda.session-open', { id: active.id, linkId: link.id })
+        text('sessions-status', '已打开原会话，未重复发送事项。')
+      })
+      row.append(heading, detail, open)
+      return row
+    })
+    $('linked-sessions').replaceChildren(...rows)
+    text('sessions-status', rows.length ? '' : '暂无关联会话')
+  } catch (error) {
+    if (item === active) text('sessions-status', error instanceof Error ? error.message : '关联读取失败，请刷新会话。')
+  }
+}
+$('refresh-sessions').onclick = () => run(loadSessions)
+$('show-session-link').onclick = () => run(async () => {
+  if (!destination || !item) return
+  const candidates = await request('erda.session-candidates', { workspaceId: destination.id })
+  $('session-candidate').replaceChildren(option('', '选择会话'), ...candidates.map(row => option(row.sessionId, `${row.agent} · ${row.title}`)))
+  $('session-link-form').hidden = false
+  text('sessions-status', candidates.length ? '' : '当前工作区没有可关联的会话。')
+})
+$('session-candidate').onchange = buttons
+$('session-link-form').onsubmit = event => {
+  event.preventDefault()
+  void run(async () => {
+    if (!item || !destination || !$('session-candidate').value) return
+    await request('erda.session-link', { id: item.id, workspaceId: destination.id, sessionId: $('session-candidate').value })
+    $('session-link-form').hidden = true
+    await loadSessions()
+  })
 }
 function resetWorktree() {
   $('new-worktree').checked = false
@@ -338,10 +422,14 @@ async function workspace() {
     destination = await request('erda.workspace')
     if ($('agent').value) await loadModels()
   }
-  finally { text('workspace', destination ? `工作区：${destination.name}` : '请打开要修复代码的工作区') }
+  finally {
+    text('workspace', destination ? `工作区：${destination.name}` : '请打开要修复代码的工作区')
+    pendingLaunchCheck = true
+  }
 }
 async function openIssue(id) {
   renderIssue(await request('erda.detail', { id }))
+  await loadSessions()
   destination = null
   resetWorktree()
   const [target, agents] = await Promise.all([request('erda.workspace'), request('erda.agents')])
@@ -353,6 +441,7 @@ async function openIssue(id) {
   else if (agents.some(agent => agent.default)) $('agent').value = agents.find(agent => agent.default).id
   if (!agents.length) text('receipt', '未找到已安装的 Agent。')
   await loadModels()
+  pendingLaunchCheck = true
 }
 $('settings-toggle').onclick = () => run(async () => { view(mode === 'settings' ? 'queue' : 'settings') })
 $('settings').onsubmit = event => {
@@ -551,8 +640,11 @@ $('draft').onclick = () => run(async () => {
   const note = result.kind === 'filled' ? '已填入 Agent 编辑区，未发送。'
     : result.opened ? '已打开聊天，但未确认填入。请先检查编辑区，必要时复制下方草稿。'
     : '未确认打开聊天。可复制下方草稿到 Agent 编辑区，内容未自动发送。'
-  text('receipt', result.worktree ? `已新建 Worktree「${result.worktree}」。${note}` : note)
+  const message = (result.worktree ? `已新建 Worktree「${result.worktree}」。${note}` : note) + (result.associationWarning ?? '')
+  lastLaunch = { id: item.id, receipt: result, message, blockSend: false }
+  text('receipt', message)
   if (result.worktree) resetWorktree()
+  await loadSessions()
 })
 $('dispatch').onclick = () => run(async () => {
   if (!destination || !item) return
@@ -561,10 +653,11 @@ $('dispatch').onclick = () => run(async () => {
   $('draft-text').value = ''
   const summary = receipt.delivered ? `已发送并打开${receipt.surface === 'chat' ? '聊天会话' : '终端'}。`
     : '已启动会话，但 Orca 未确认任务已送达。请先查看当前会话，避免重复发送。'
-  const message = receipt.worktree ? `已新建 Worktree「${receipt.worktree}」。${summary}` : summary
+  const message = (receipt.worktree ? `已新建 Worktree「${receipt.worktree}」。${summary}` : summary) + (receipt.associationWarning ?? '')
   if (receipt.worktree) resetWorktree()
-  lastLaunch = { id: item.id, receipt, message }
+  lastLaunch = { id: item.id, receipt, message, blockSend: true }
   text('receipt', message)
+  await loadSessions()
 })
 $('start').onclick = () => run(async () => {
   if (!item?.workingTarget) return

@@ -1,4 +1,5 @@
 import type { AgentLaunchInput, DraftReceipt, LaunchReceipt, ModelOptions } from './protocol'
+export function orcaCli(): string
 export function imageSource(mime: string, bytes: Uint8Array): string
 export function orcaCommand(args: string[], timeout: number): Promise<unknown>
 export function installedAgents(): Promise<{ id: string; name: string; default: boolean }[]>

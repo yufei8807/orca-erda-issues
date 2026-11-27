@@ -1,5 +1,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Agent, AgentTarget, Detail, Result, Session } from './protocol'
+import type { Agent, AgentTarget, Detail, Result, Session, SessionIdentity } from './protocol'
+import { SessionLinks } from './session-links'
+import { listWorkspaceSessions, openLinkedSession } from './session-api.mjs'
 import { Erda, ErdaError, projectConfig } from './erda'
 import { AttachmentStaging } from './attachment-staging'
 import { agentWorktreeState, availableWorktreeRepos, createAgentWorktree, requireWorktreeRepo } from './agent-worktree'
@@ -24,11 +26,13 @@ export default function activate(orca: OrcaWorkerApi): void {
 }
 
 export function register(orca: OrcaWorkerApi, launcher = launchAgent, available = installedAgents, drafter = openAgentDraft,
-  worktrees = { list: availableWorktreeRepos, create: createAgentWorktree }, models = readAgentModels): void {
+  worktrees = { list: availableWorktreeRepos, create: createAgentWorktree }, models = readAgentModels,
+  sessions = { list: listWorkspaceSessions, open: openLinkedSession }, workspaceState = agentWorktreeState): void {
   let client: Erda | undefined
   let loading: Promise<Erda | undefined> | undefined
   let mutating = false
   const staging = new AttachmentStaging()
+  const links = new SessionLinks(orca.storage)
   async function run<T>(action: () => Promise<T>): Promise<Result<T>> {
     try { return { ok: true, value: await action() } }
     catch (error) {
@@ -106,7 +110,46 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
   function requireWorktreeAccess() {
     if (!orca.grantedCapabilities.includes('workspace:create')) throw new ErdaError('请先在 Orca 授予插件创建工作区的权限。')
   }
-  orca.panels.handle('erda.worktree-state', (input) => run(() => agentWorktreeState(input.id)))
+  orca.panels.handle('erda.worktree-state', (input) => run(() => workspaceState(input.id)))
+  orca.panels.handle('erda.sessions', (input) => run(async () => {
+    const source = await current()
+    const entries = await links.list(source.config, input.id)
+    if (!entries.length) return []
+    const states = new Map<string, Awaited<ReturnType<typeof agentWorktreeState>>>()
+    const ids = [...new Set(entries.map(link => link.workspaceId))]
+    for (let index = 0; index < ids.length; index += 4) {
+      await Promise.all(ids.slice(index, index + 4).map(async id => { states.set(id, await workspaceState(id)) }))
+    }
+    return entries.map(link => ({ ...link, workspaceState: states.get(link.workspaceId) ?? 'unknown' as const }))
+  }))
+  orca.panels.handle('erda.session-candidates', (input) => run(async () => {
+    if ((await workspace()).id !== input.workspaceId) throw new ErdaError('工作区已切换，请刷新目标。')
+    try { return await sessions.list(input.workspaceId) }
+    catch { throw new ErdaError('读取已有会话失败，请重试。') }
+  }))
+  orca.panels.handle('erda.session-link', (input) => run(() => mutation(async () => {
+    const source = await current()
+    await source.detail(input.id)
+    if ((await workspace()).id !== input.workspaceId) throw new ErdaError('工作区已切换，请刷新目标。')
+    const candidate = (await sessions.list(input.workspaceId)).find(row => row.sessionId === input.sessionId)
+    if (!candidate) throw new ErdaError('此会话不在当前工作区，请刷新已有会话。')
+    await links.add(source.config, input.id, { sessionId: candidate.sessionId, surface: candidate.surface, agent: candidate.agent,
+      workspaceId: candidate.workspaceId, workspaceName: candidate.workspaceName, title: candidate.title, mode: 'manual' })
+    return null
+  })))
+  orca.panels.handle('erda.session-open', (input, { signal }) => run(() => mutation(async () => {
+    if (!orca.grantedCapabilities.includes('workspace:write')) throw new ErdaError('请先授予打开工作区和会话的权限。')
+    const source = await current()
+    const link = await links.get(source.config, input.id, input.linkId)
+    if (signal.aborted) throw new ErdaError('打开会话已取消。')
+    if (link.createdWorktree && await workspaceState(link.workspaceId) === 'deleted') {
+      throw new ErdaError('关联的 Worktree 已删除，无法打开原工作区；会话关联仍保留。')
+    }
+    if (signal.aborted) throw new ErdaError('打开会话已取消。')
+    try { await sessions.open(link) }
+    catch (error) { throw new ErdaError(error instanceof Error ? error.message : '原会话无法打开。') }
+    return null
+  })))
   orca.panels.handle('erda.worktree-repos', (input) => run(async () => {
     requireWorktreeAccess()
     const target = await workspace()
@@ -140,7 +183,7 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
       }
     }
     const preferences = { ...(input.model && { model: input.model }), ...(input.effort && { effort: input.effort }) }
-    const prepared = { workspaceId: target.id, agent: input.agent, prompt, worktree: '', ...preferences }
+    const prepared = { workspaceId: target.id, workspaceName: target.name, agent: input.agent, prompt, worktree: '', ...preferences }
     if (input.worktreeRepo !== undefined) {
       requireWorktreeAccess()
       const repos = await worktrees.list(target.id)
@@ -153,22 +196,35 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
       if (signal.aborted) throw new ErdaError('请求已取消，未创建 Worktree。')
       const created = await worktrees.create(repo, issue.id)
       if (signal.aborted) throw new ErdaError(`Worktree「${created.name}」已创建，未启动 Agent。`)
-      return { ...prepared, workspaceId: created.id, worktree: created.name }
+      return { ...prepared, workspaceId: created.id, workspaceName: created.name, worktree: created.name }
     }
     return prepared
   }
-  function handleAgent<T>(input: AgentTarget, signal: AbortSignal, action: (target: { workspaceId: string; agent: Agent; prompt: string; model?: string; effort?: string }, signal: AbortSignal) => Promise<T>) {
+  function handleAgent<T extends SessionIdentity>(input: AgentTarget, signal: AbortSignal, mode: 'sent' | 'draft',
+    action: (target: { workspaceId: string; agent: Agent; prompt: string; model?: string; effort?: string }, signal: AbortSignal) => Promise<T>) {
     return run(() => mutation(async () => {
-      const { worktree, ...target } = await prepareAgent(input, signal)
-      try { return { ...await action(target, signal), ...(worktree && { worktree, worktreeId: target.workspaceId }) } }
+      const source = await current()
+      const project = { org: source.config.org, project: source.config.project }
+      const { worktree, workspaceName, ...target } = await prepareAgent(input, signal)
+      let receipt: T
+      try { receipt = await action(target, signal) }
       catch (error) {
         const message = error instanceof Error ? error.message : 'Orca 未确认 Agent 启动。'
         throw new ErdaError(worktree ? `Worktree「${worktree}」已创建，但未确认 Agent 启动。请打开该工作区检查，避免重复创建。` : message)
       }
+      let associationWarning = ''
+      if (receipt.surface && (receipt.sessionId || receipt.handle)) {
+        try {
+          await links.add(project, input.id, { agent: input.agent, workspaceId: target.workspaceId, workspaceName,
+            surface: receipt.surface, ...(receipt.sessionId && { sessionId: receipt.sessionId }), ...(receipt.handle && { handle: receipt.handle }),
+            mode, title: `Erda #${input.id}`, createdWorktree: !!worktree })
+        } catch { associationWarning = '会话已打开，但关联记录未保存，请手动关联，勿重复发送。' }
+      }
+      return { ...receipt, ...(worktree && { worktree, worktreeId: target.workspaceId }), ...(associationWarning && { associationWarning }) }
     }))
   }
-  orca.panels.handle('erda.dispatch', (input, { signal }) => handleAgent(input, signal, launcher))
-  orca.panels.handle('erda.draft', (input, { signal }) => handleAgent(input, signal, drafter))
+  orca.panels.handle('erda.dispatch', (input, { signal }) => handleAgent(input, signal, 'sent', launcher))
+  orca.panels.handle('erda.draft', (input, { signal }) => handleAgent(input, signal, 'draft', drafter))
   orca.panels.handle('erda.start', (input, { signal }) => run(() => mutation(async () => (await current()).start(input, signal))))
   orca.panels.handle('erda.resolve', (input, { signal }) => run(() => mutation(async () => {
     const source = await current()
