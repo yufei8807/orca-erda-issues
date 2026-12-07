@@ -1,10 +1,11 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Agent, AgentTarget, Detail, Result, Session, SessionIdentity } from './protocol'
+import type { Agent, AgentTarget, Detail, Result, Session, SessionIdentity, OrcaRoute } from './protocol'
 import { SessionLinks } from './session-links'
-import { listWorkspaceSessions, openLinkedSession } from './session-api.mjs'
+import { agentSessionState, listWorkspaceSessions, openLinkedSession } from './session-api.mjs'
 import { Erda, ErdaError, projectConfig } from './erda'
 import { AttachmentStaging } from './attachment-staging'
 import { agentWorktreeState, availableWorktreeRepos, createAgentWorktree, requireWorktreeRepo } from './agent-worktree'
+import { workspaceRoute } from './workspace-route'
 import { autoRepo, locateWorktreeRepo } from './repo-locator'
 import { imageSource, installedAgents, launchAgent, openAgentDraft, readAgentModels } from './launch.mjs'
 
@@ -27,7 +28,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
 export function register(orca: OrcaWorkerApi, launcher = launchAgent, available = installedAgents, drafter = openAgentDraft,
   worktrees = { list: availableWorktreeRepos, create: createAgentWorktree }, models = readAgentModels,
-  sessions = { list: listWorkspaceSessions, open: openLinkedSession }, workspaceState = agentWorktreeState): void {
+  sessions = { list: listWorkspaceSessions, open: openLinkedSession }, workspaceState = agentWorktreeState, route = workspaceRoute): void {
   let client: Erda | undefined
   let loading: Promise<Erda | undefined> | undefined
   let mutating = false
@@ -61,10 +62,14 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
   }
   const info = (connection?: Erda): Session => ({ configured: !!connection,
     org: connection?.config.org ?? 'terminus', project: connection?.config.project ?? '' })
+  function sameTarget(target: OrcaRoute & { id: string }, input: OrcaRoute & { workspaceId: string }) {
+    return target.id === input.workspaceId && (target.environment ?? 'local') === (input.environment ?? 'local')
+      && (target.hostId ?? 'local') === (input.hostId ?? 'local')
+  }
   async function workspace() {
     const context = await orca.host.call('workspace.readContext', {})
     if (!context?.workspaceId) throw new ErdaError('请先在 Orca 打开要修复代码的工作区。')
-    return { id: context.workspaceId, name: context.displayName }
+    return { ...await route(context.workspaceId), name: context.displayName }
   }
   orca.panels.handle('erda.config', () => run(async () => info(await getClient())))
   orca.panels.handle('erda.configure', (input, { signal }) => run(() => mutation(async () => {
@@ -101,7 +106,7 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
     return { project: source.config.project, org: source.config.org, name: await source.projectName() }
   }))
   orca.panels.handle('erda.workspace', () => run(workspace))
-  orca.panels.handle('erda.agents', () => run(async () => (await available())
+  orca.panels.handle('erda.agents', () => run(async () => (await available((await workspace()).environment))
     .filter(item => agents.includes(item.id as Agent)).map(item => ({ ...item, id: item.id as Agent }))))
   orca.panels.handle('erda.images', (input) => run(async () => {
     const image = await (await current()).image(input.id, input.imageId)
@@ -110,31 +115,37 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
   function requireWorktreeAccess() {
     if (!orca.grantedCapabilities.includes('workspace:create')) throw new ErdaError('请先在 Orca 授予插件创建工作区的权限。')
   }
-  orca.panels.handle('erda.worktree-state', (input) => run(() => workspaceState(input.id)))
+  orca.panels.handle('erda.worktree-state', (input) => run(() => workspaceState(input.id, undefined, input.environment, input.hostId)))
+  orca.panels.handle('erda.session-state', (input) => run(() => agentSessionState(input.sessionId, input.environment)))
   orca.panels.handle('erda.sessions', (input) => run(async () => {
     const source = await current()
     const entries = await links.list(source.config, input.id)
     if (!entries.length) return []
     const states = new Map<string, Awaited<ReturnType<typeof agentWorktreeState>>>()
-    const ids = [...new Set(entries.map(link => link.workspaceId))]
-    for (let index = 0; index < ids.length; index += 4) {
-      await Promise.all(ids.slice(index, index + 4).map(async id => { states.set(id, await workspaceState(id)) }))
+    const key = (link: OrcaRoute & { workspaceId: string }) => JSON.stringify([link.environment ?? 'local', link.hostId ?? 'local', link.workspaceId])
+    const unique = [...new Map(entries.map(link => [key(link), link])).values()]
+    for (let index = 0; index < unique.length; index += 4) {
+      await Promise.all(unique.slice(index, index + 4).map(async link => {
+        states.set(key(link), await workspaceState(link.workspaceId, undefined, link.environment, link.hostId))
+      }))
     }
-    return entries.map(link => ({ ...link, workspaceState: states.get(link.workspaceId) ?? 'unknown' as const }))
+    return entries.map(link => ({ ...link, workspaceState: states.get(key(link)) ?? 'unknown' as const }))
   }))
   orca.panels.handle('erda.session-candidates', (input) => run(async () => {
-    if ((await workspace()).id !== input.workspaceId) throw new ErdaError('工作区已切换，请刷新目标。')
-    try { return await sessions.list(input.workspaceId) }
+    if (!sameTarget(await workspace(), input)) throw new ErdaError('工作区或服务器已切换，请刷新目标。')
+    try { return await sessions.list(input.workspaceId, input.environment) }
     catch { throw new ErdaError('读取已有会话失败，请重试。') }
   }))
   orca.panels.handle('erda.session-link', (input) => run(() => mutation(async () => {
     const source = await current()
     await source.detail(input.id)
-    if ((await workspace()).id !== input.workspaceId) throw new ErdaError('工作区已切换，请刷新目标。')
-    const candidate = (await sessions.list(input.workspaceId)).find(row => row.sessionId === input.sessionId)
+    if (!sameTarget(await workspace(), input)) throw new ErdaError('工作区或服务器已切换，请刷新目标。')
+    const candidate = (await sessions.list(input.workspaceId, input.environment)).find(row => row.sessionId === input.sessionId)
     if (!candidate) throw new ErdaError('此会话不在当前工作区，请刷新已有会话。')
     await links.add(source.config, input.id, { sessionId: candidate.sessionId, surface: candidate.surface, agent: candidate.agent,
-      workspaceId: candidate.workspaceId, workspaceName: candidate.workspaceName, title: candidate.title, mode: 'manual' })
+      workspaceId: input.workspaceId, workspaceName: candidate.workspaceName,
+      ...(input.environment && { environment: input.environment }), ...(input.hostId && { hostId: input.hostId }),
+      title: candidate.title, mode: 'manual' })
     return null
   })))
   orca.panels.handle('erda.session-open', (input, { signal }) => run(() => mutation(async () => {
@@ -142,7 +153,7 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
     const source = await current()
     const link = await links.get(source.config, input.id, input.linkId)
     if (signal.aborted) throw new ErdaError('打开会话已取消。')
-    if (link.createdWorktree && await workspaceState(link.workspaceId) === 'deleted') {
+    if (link.createdWorktree && await workspaceState(link.workspaceId, undefined, link.environment, link.hostId) === 'deleted') {
       throw new ErdaError('关联的 Worktree 已删除，无法打开原工作区；会话关联仍保留。')
     }
     if (signal.aborted) throw new ErdaError('打开会话已取消。')
@@ -153,12 +164,12 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
   orca.panels.handle('erda.worktree-repos', (input) => run(async () => {
     requireWorktreeAccess()
     const target = await workspace()
-    if (target.id !== input.workspaceId) throw new ErdaError('当前工作区已切换，请刷新目标。')
-    return (await worktrees.list(target.id)).map(({ id, name, base }) => ({ id, name, ...(base && { base }) }))
+    if (!sameTarget(target, input)) throw new ErdaError('当前工作区或服务器已切换，请刷新目标。')
+    return (await worktrees.list(target.id, target.environment)).map(({ id, name, base }) => ({ id, name, ...(base && { base }) }))
   }))
-  async function modelChoices(input: { workspaceId: string; agent: string }, signal: AbortSignal) {
+  async function modelChoices(input: OrcaRoute & { workspaceId: string; agent: string }, signal: AbortSignal) {
     if (!agents.includes(input.agent as Agent)) throw new ErdaError('请选择受支持的 Agent。')
-    if ((await workspace()).id !== input.workspaceId) throw new ErdaError('工作区已切换，请刷新目标和模型。')
+    if (!sameTarget(await workspace(), input)) throw new ErdaError('工作区或服务器已切换，请刷新目标和模型。')
     try { return await models(input, signal) }
     catch (error) { throw new ErdaError(error instanceof Error ? error.message : '无法读取模型，请刷新模型。') }
   }
@@ -170,7 +181,7 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
     const issue = await source.detail(input.id)
     if (!issue.updatedAt || input.updatedAt !== issue.updatedAt) throw new ErdaError('事项已更新，请刷新详情。')
     const target = await workspace()
-    if (target.id !== input.workspaceId) throw new ErdaError('当前工作区已切换，请重新确认目标。')
+    if (!sameTarget(target, input)) throw new ErdaError('当前工作区或服务器已切换，请重新确认目标。')
     if (signal.aborted) throw new ErdaError('请求已取消。')
     const prompt = taskPrompt(issue)
     if (new TextEncoder().encode(prompt).length > 24_000) throw new ErdaError('事项描述太长，请从原单分段提供。')
@@ -183,20 +194,21 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
       }
     }
     const preferences = { ...(input.model && { model: input.model }), ...(input.effort && { effort: input.effort }) }
-    const prepared = { workspaceId: target.id, workspaceName: target.name, agent: input.agent, prompt, worktree: '', ...preferences }
+    const prepared = { workspaceId: target.id, workspaceName: target.name, agent: input.agent, prompt, worktree: '', ...(target.environment && { environment: target.environment }), ...(target.hostId && { hostId: target.hostId }), ...preferences }
     if (input.worktreeRepo !== undefined) {
       requireWorktreeAccess()
-      const repos = await worktrees.list(target.id)
+      const repos = await worktrees.list(target.id, target.environment)
       let repo
       if (input.worktreeRepo === autoRepo) {
         try { repo = await locateWorktreeRepo(issue, repos, signal) }
         catch (error) { throw new ErdaError(`${error instanceof Error ? error.message : '定位子仓失败。'} 未启动 Agent。`) }
       } else repo = requireWorktreeRepo(repos, input.worktreeRepo)
-      if (signal.aborted || (await workspace()).id !== input.workspaceId) throw new ErdaError('请求已取消或工作区已切换，未创建 Worktree。')
+      if (signal.aborted || !sameTarget(await workspace(), input)) throw new ErdaError('请求已取消或工作区已切换，未创建 Worktree。')
       if (signal.aborted) throw new ErdaError('请求已取消，未创建 Worktree。')
       const created = await worktrees.create(repo, issue.id)
       if (signal.aborted) throw new ErdaError(`Worktree「${created.name}」已创建，未启动 Agent。`)
-      return { ...prepared, workspaceId: created.id, workspaceName: created.name, worktree: created.name }
+      return { ...prepared, workspaceId: created.id, workspaceName: created.name, worktree: created.name,
+        ...(created.environment && { environment: created.environment }), ...(created.hostId && { hostId: created.hostId }) }
     }
     return prepared
   }
@@ -216,11 +228,12 @@ export function register(orca: OrcaWorkerApi, launcher = launchAgent, available 
       if (receipt.surface && (receipt.sessionId || receipt.handle)) {
         try {
           await links.add(project, input.id, { agent: input.agent, workspaceId: target.workspaceId, workspaceName,
+            ...(target.environment && { environment: target.environment }), ...(target.hostId && { hostId: target.hostId }),
             surface: receipt.surface, ...(receipt.sessionId && { sessionId: receipt.sessionId }), ...(receipt.handle && { handle: receipt.handle }),
             mode, title: `Erda #${input.id}`, createdWorktree: !!worktree })
         } catch { associationWarning = '会话已打开，但关联记录未保存，请手动关联，勿重复发送。' }
       }
-      return { ...receipt, ...(worktree && { worktree, worktreeId: target.workspaceId }), ...(associationWarning && { associationWarning }) }
+      return { ...receipt, ...(target.environment && { environment: target.environment }), ...(target.hostId && { hostId: target.hostId }), ...(worktree && { worktree, worktreeId: target.workspaceId }), ...(associationWarning && { associationWarning }) }
     }))
   }
   orca.panels.handle('erda.dispatch', (input, { signal }) => handleAgent(input, signal, 'sent', launcher))

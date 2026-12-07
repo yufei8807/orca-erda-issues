@@ -20,4 +20,8 @@ test('persists exact issue/session associations across store instances, deduplic
   await assert.rejects(restarted.get(source, '78', entries[0].id), /未与当前事项关联/)
   await links.add(source, '77', { ...link, sessionId: 'chat-2' })
   assert.equal((await restarted.list(source, '77')).length, 2)
+  await links.add(source, '77', { ...link, environment: 'paired-fixture' })
+  await links.add(source, '77', { ...link, environment: 'paired-fixture' })
+  assert.equal((await restarted.list(source, '77')).length, 3)
+  assert.equal((await restarted.list(source, '77'))[2].environment, 'paired-fixture')
 })

@@ -27,6 +27,12 @@ test('locates a unique exact source file, class, or API path without counting te
   }
 })
 
+test('remote auto-location never opens server repository paths with local Git', async () => {
+  await assert.rejects(locateWorktreeRepo({ title: 'PurchaseController', content: '' },
+    repos.map(repo => ({ ...repo, environment: 'paired-fixture' })), undefined,
+    async () => { throw new Error('local Git must not run') }), /远程工作区.*手动选择/)
+})
+
 test('requires a human choice for weak hints, cross-repo evidence, and missing evidence', async () => {
   await assert.rejects(locateWorktreeRepo({ title: '操作异常', content: '检查「分配默认权限」。' }, repos, undefined, git), /仅匹配到名称线索.*iam/)
   await assert.rejects(locateWorktreeRepo({ title: '跨仓改动', content: '查看 PurchaseController 和 RoleService。' }, repos, undefined, git), /匹配到多个子仓.*srm.*iam/)

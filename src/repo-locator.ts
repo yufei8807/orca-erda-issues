@@ -16,6 +16,9 @@ const trackedSource = ['*.java', '*.kt', '*.ts', '*.tsx', '*.vue', '*.js', '*.js
 export async function locateWorktreeRepo(issue: Pick<Detail, 'title' | 'content'>, repos: LocalWorktreeRepo[], signal?: AbortSignal, git = readGit): Promise<LocalWorktreeRepo> {
   if (repos.length === 1) return repos[0]
   if (!repos.length) throw new Error('没有可定位的 Git 子仓，请先在 Orca 注册子仓。')
+  if (repos.some(repo => repo.environment && repo.environment !== 'local' || repo.hostId && repo.hostId !== 'local')) {
+    throw new Error('远程工作区暂不支持读取代码自动定位；请手动选择子仓，不会访问本机同名路径。')
+  }
   if (repos.length > 16) throw new Error('当前工作区子仓过多，请手动选择 Git 仓库。')
   const title = issue.title.slice(0, 511)
   const text = `${title}\n${issue.content.slice(0, 18_000)}`

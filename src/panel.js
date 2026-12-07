@@ -281,19 +281,23 @@ async function syncLaunchState() {
   if (busy) { pendingLaunchCheck = true; return }
   if (launchCheck) return launchCheck
   const previous = lastLaunch
-  const id = previous?.receipt?.worktreeId
-  if (!id) return
+  if (!previous) return
+  const { worktreeId, sessionId, environment, hostId } = previous.receipt
+  if (!worktreeId && !(previous.blockSend && sessionId)) return
   launchCheck = (async () => {
-    try {
-      const state = await request('erda.worktree-state', { id })
-      if (state !== 'deleted' || lastLaunch !== previous) return
-      lastLaunch = null
-      if (item?.id === previous.id) {
-        text('receipt', '原 Worktree 已删除，可以重新选择工作区并发送。')
-        resetWorktree()
-        buttons()
-      }
-    } catch { /* A missing connection is not evidence of deletion. Keep duplicate-send protection. */ }
+    // A failed lookup must not unlock sending or mask deletion confirmed by the other lookup.
+    const [worktree, session] = await Promise.allSettled([
+      worktreeId && request('erda.worktree-state', { id: worktreeId, environment, hostId }),
+      previous.blockSend && sessionId && request('erda.session-state', { sessionId, environment }),
+    ])
+    const worktreeDeleted = worktree.status === 'fulfilled' && worktree.value === 'deleted'
+    const sessionDeleted = session.status === 'fulfilled' && session.value === 'deleted'
+    if ((!worktreeDeleted && !sessionDeleted) || lastLaunch !== previous) return
+    lastLaunch = null
+    if (item?.id !== previous.id) return
+    text('receipt', worktreeDeleted ? '原 Worktree 已删除，可以重新选择工作区并发送。' : '原会话已删除，可以重新发送。')
+    if (worktreeDeleted) resetWorktree()
+    buttons()
   })().finally(() => { launchCheck = null })
   return launchCheck
 }
@@ -315,7 +319,7 @@ async function loadSessions() {
       heading.textContent = `${link.agent} · ${link.mode === 'draft' ? '草稿' : link.mode === 'manual' ? '手动关联' : '已发送'}`
       const detail = document.createElement('span')
       detail.className = 'session-info'
-      detail.textContent = [link.workspaceName, date(link.createdAt), states[link.workspaceState]].filter(Boolean).join(' · ')
+      detail.textContent = [link.workspaceName, link.environment && link.environment !== 'local' ? '远程服务器' : '', date(link.createdAt), states[link.workspaceState]].filter(Boolean).join(' · ')
       const open = document.createElement('button')
       open.className = 'workflow-action'
       open.type = 'button'
@@ -333,10 +337,13 @@ async function loadSessions() {
     if (item === active) text('sessions-status', error instanceof Error ? error.message : '关联读取失败，请刷新会话。')
   }
 }
-$('refresh-sessions').onclick = () => run(loadSessions)
+$('refresh-sessions').onclick = () => run(async () => {
+  pendingLaunchCheck = true
+  await loadSessions()
+})
 $('show-session-link').onclick = () => run(async () => {
   if (!destination || !item) return
-  const candidates = await request('erda.session-candidates', { workspaceId: destination.id })
+  const candidates = await request('erda.session-candidates', { workspaceId: destination.id, environment: destination.environment, hostId: destination.hostId })
   $('session-candidate').replaceChildren(option('', '选择会话'), ...candidates.map(row => option(row.sessionId, `${row.agent} · ${row.title}`)))
   $('session-link-form').hidden = false
   text('sessions-status', candidates.length ? '' : '当前工作区没有可关联的会话。')
@@ -346,7 +353,7 @@ $('session-link-form').onsubmit = event => {
   event.preventDefault()
   void run(async () => {
     if (!item || !destination || !$('session-candidate').value) return
-    await request('erda.session-link', { id: item.id, workspaceId: destination.id, sessionId: $('session-candidate').value })
+    await request('erda.session-link', { id: item.id, workspaceId: destination.id, environment: destination.environment, hostId: destination.hostId, sessionId: $('session-candidate').value })
     $('session-link-form').hidden = true
     await loadSessions()
   })
@@ -368,11 +375,13 @@ async function loadWorktreeChoices() {
   $('worktree-repo').replaceChildren(option('', '选择 Git 仓库'))
   showWorktreeTarget('正在读取 Git 仓库…')
   try {
-    worktreeChoices = await request('erda.worktree-repos', { workspaceId: destination.id })
-    if (worktreeChoices.length > 1) $('worktree-repo').append(option(':auto', '自动定位子仓'))
+    worktreeChoices = await request('erda.worktree-repos', { workspaceId: destination.id, environment: destination.environment, hostId: destination.hostId })
+    if (worktreeChoices.length > 1 && (!destination.environment || destination.environment === 'local')
+      && (!destination.hostId || destination.hostId === 'local')) $('worktree-repo').append(option(':auto', '自动定位子仓'))
     $('worktree-repo').append(...worktreeChoices.map(repo => option(repo.id, repo.base ? `${repo.name} · ${repo.base}` : repo.name)))
     if (worktreeChoices.length === 1) $('worktree-repo').value = worktreeChoices[0].id
-    showWorktreeTarget(worktreeChoices.length ? '' : '没有可用的本地 Git 仓库。请先在 Orca 注册子仓，或取消新建。')
+    showWorktreeTarget(worktreeChoices.length ? worktreeChoices.length > 1 && (destination.hostId !== 'local' || destination.environment && destination.environment !== 'local')
+      ? '远程工作区请选择子仓；不会在本机读取远程代码自动定位。' : '' : '目标服务器没有可用的 Git 仓库。请先在对应 Orca 注册子仓，或取消新建。')
   } catch (error) { showWorktreeTarget(error instanceof Error ? error.message : '读取仓库失败，请刷新目标。') }
 }
 $('new-worktree').onchange = () => {
@@ -384,7 +393,7 @@ $('worktree-repo').onchange = () => {
   buttons()
 }
 function rememberModelPick() {
-  agentModelPicks.set(`${destination?.id}:${$('agent').value}`, { model: $('agent-model').value, effort: $('agent-effort').value })
+  agentModelPicks.set(`${destination?.environment ?? 'local'}:${destination?.id}:${$('agent').value}`, { model: $('agent-model').value, effort: $('agent-effort').value })
 }
 function showEfforts(preferred) {
   const row = modelChoices.find(model => model.id === $('agent-model').value)
@@ -395,21 +404,23 @@ async function loadModels() {
   modelsReady = false
   modelChoices = []
   const workspaceId = destination?.id
+  const environment = destination?.environment
+  const hostId = destination?.hostId
   const agent = $('agent').value
   $('agent-model').replaceChildren(option('', '沿用 Orca 配置'))
   $('agent-effort').replaceChildren(option('', '沿用模型配置'))
   text('model-status', '正在读取模型…')
   if (!workspaceId || !agent) { text('model-status', '请先选择 Agent 和工作区'); return }
   try {
-    const result = await request('erda.models', { workspaceId, agent })
-    if (destination?.id !== workspaceId || $('agent').value !== agent) return
+    const result = await request('erda.models', { workspaceId, environment, hostId, agent })
+    if (destination?.id !== workspaceId || destination?.environment !== environment || $('agent').value !== agent) return
     modelChoices = result.models
-    const pick = agentModelPicks.get(`${workspaceId}:${agent}`) ?? result
+    const pick = agentModelPicks.get(`${environment ?? 'local'}:${workspaceId}:${agent}`) ?? result
     $('agent-model').append(...modelChoices.map(row => option(row.id, row.name)))
     $('agent-model').value = modelChoices.some(row => row.id === pick.model) ? pick.model : ''
     showEfforts(pick.effort)
     modelsReady = true
-    text('model-status', modelChoices.length ? '' : '没有可选模型；可沿用 Orca 配置。')
+    text('model-status', modelChoices.length ? '' : '远程模型目录不可用；将沿用远程 Orca 配置。')
   } catch (error) { text('model-status', error instanceof Error ? error.message : '模型读取失败，请刷新。') }
 }
 $('agent-model').onchange = () => { showEfforts(); rememberModelPick(); buttons() }
@@ -423,25 +434,25 @@ async function workspace() {
     if ($('agent').value) await loadModels()
   }
   finally {
-    text('workspace', destination ? `工作区：${destination.name}` : '请打开要修复代码的工作区')
+    text('workspace', destination ? `工作区：${destination.name}${destination.hostId && destination.hostId !== 'local' || destination.environment && destination.environment !== 'local' ? ' · 远程' : ''}` : '请打开要修复代码的工作区')
     pendingLaunchCheck = true
   }
 }
 async function openIssue(id) {
+  pendingLaunchCheck = true
   renderIssue(await request('erda.detail', { id }))
   await loadSessions()
   destination = null
   resetWorktree()
   const [target, agents] = await Promise.all([request('erda.workspace'), request('erda.agents')])
   destination = target
-  text('workspace', `工作区：${target.name}`)
+  text('workspace', `工作区：${target.name}${target.hostId && target.hostId !== 'local' || target.environment && target.environment !== 'local' ? ' · 远程' : ''}`)
   const previous = $('agent').value
   $('agent').replaceChildren(...agents.map(agent => option(agent.id, agent.name)))
   if (agents.some(agent => agent.id === previous)) $('agent').value = previous
   else if (agents.some(agent => agent.default)) $('agent').value = agents.find(agent => agent.default).id
   if (!agents.length) text('receipt', '未找到已安装的 Agent。')
   await loadModels()
-  pendingLaunchCheck = true
 }
 $('settings-toggle').onclick = () => run(async () => { view(mode === 'settings' ? 'queue' : 'settings') })
 $('settings').onsubmit = event => {
@@ -627,7 +638,8 @@ $('description').addEventListener('click', event => {
 function agentTarget() {
   const repoId = $('worktree-repo').value
   if ($('new-worktree').checked && !repoId) throw new Error('请先选择要新建 Worktree 的 Git 仓库。')
-  return { id: item.id, updatedAt: item.updatedAt, workspaceId: destination.id, agent: $('agent').value,
+  return { id: item.id, updatedAt: item.updatedAt, workspaceId: destination.id,
+    environment: destination.environment, hostId: destination.hostId, agent: $('agent').value,
     ...($('new-worktree').checked && { worktreeRepo: repoId }),
     ...($('agent-model').value && { model: $('agent-model').value }),
     ...($('agent-model').value && $('agent-effort').value && { effort: $('agent-effort').value }) }

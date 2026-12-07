@@ -33,6 +33,17 @@ test('draft opens a blank chat and never supplies the actual prompt to the launc
   assert.equal(fills, 1)
 })
 
+test('remote draft launches on its server but never touches a local composer or sends the prompt', async () => {
+  const result = await openAgentDraft({ agent: 'claude', workspaceId: 'remote-ws', environment: 'paired-fixture', prompt: 'draft only' },
+    undefined, async (args, _timeout, environment) => {
+      assert.equal(environment, 'paired-fixture')
+      assert.ok(!args.some(arg => arg.startsWith('--prompt')))
+      return { ok: true, result: { worktreeId: 'remote-ws', outcome: { kind: 'structured', sessionId: 'remote-session', handle: 'remote-chat' } } }
+    }, async () => { throw new Error('must never fill local editor') })
+  assert.equal(result.kind, 'manual')
+  assert.ok(result.kind === 'manual' && result.opened && result.prompt === 'draft only')
+})
+
 test('refuses filled and ambiguous accessibility editors', () => {
   const label = '随心输入，@ 引用文件，/ 使用命令'
   const row = `  8 text entry area (settable) ${label}`

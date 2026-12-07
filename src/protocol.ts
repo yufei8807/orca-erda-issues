@@ -18,14 +18,15 @@ export type UploadedAttachment = { name: string; url: string; image: boolean }
 export type Detail = Summary & { content: string; target: State | null; workingTarget: State | null; url: string; severity: string;
   assignee: string; creator: string; createdAt: string; planStartedAt: string; planFinishedAt: string;
   startTime: string; finishTime: string; labels: string[] }
-export type SessionIdentity = { sessionId?: string; handle?: string; surface?: 'chat' | 'terminal' }
-export type LaunchReceipt = { handle: string; surface: 'chat' | 'terminal'; delivered: boolean; worktree?: string; worktreeId?: string; sessionId?: string; associationWarning?: string }
+export type OrcaRoute = { environment?: string; hostId?: string }
+export type SessionIdentity = OrcaRoute & { sessionId?: string; handle?: string; surface?: 'chat' | 'terminal' }
+export type LaunchReceipt = OrcaRoute & { handle: string; surface: 'chat' | 'terminal'; delivered: boolean; worktree?: string; worktreeId?: string; sessionId?: string; associationWarning?: string }
 export type SessionLink = SessionIdentity & { id: string; agent: string; workspaceId: string; workspaceName: string; createdAt: string; mode: 'draft' | 'sent' | 'manual'; title: string; createdWorktree?: boolean }
 export type SessionLinkView = SessionLink & { workspaceState: 'present' | 'deleted' | 'unknown' }
 export type SessionCandidate = { sessionId: string; surface: 'chat' | 'terminal'; agent: string; title: string; workspaceId: string; workspaceName: string }
-export type WorktreeRepo = { id: string; name: string; base?: string; branchPrefix?: string }
-export type AgentTarget = { id: string; updatedAt: string; workspaceId: string; agent: Agent; worktreeRepo?: string; model?: string; effort?: string }
-export type AgentLaunchInput = { workspaceId: string; agent: string; prompt: string; model?: string; effort?: string }
+export type WorktreeRepo = OrcaRoute & { id: string; name: string; base?: string; branchPrefix?: string; projectSetupId?: string; projectId?: string }
+export type AgentTarget = OrcaRoute & { id: string; updatedAt: string; workspaceId: string; agent: Agent; worktreeRepo?: string; model?: string; effort?: string }
+export type AgentLaunchInput = OrcaRoute & { workspaceId: string; agent: string; prompt: string; model?: string; effort?: string }
 export type AgentModel = { id: string; name: string; efforts: Member[]; defaultEffort?: string }
 export type ModelOptions = { models: AgentModel[]; model?: string; effort?: string }
 export type DraftReceipt = ({ kind: 'filled' } | { kind: 'manual'; prompt: string; opened: boolean }) & SessionIdentity & { worktree?: string; worktreeId?: string; associationWarning?: string }
@@ -48,16 +49,17 @@ declare module 'orca' {
     'erda.attachment.discard': { input: { id: string }; output: Result<null> }
     'erda.project': { output: Result<{ project: string; org: string; name: string }> }
     'erda.detail': { input: { id: string }; output: Result<Detail> }
-    'erda.workspace': { output: Result<{ id: string; name: string }> }
-    'erda.worktree-repos': { input: { workspaceId: string }; output: Result<{ id: string; name: string; base?: string }[]> }
-    'erda.worktree-state': { input: { id: string }; output: Result<'present' | 'deleted' | 'unknown'> }
+    'erda.workspace': { output: Result<OrcaRoute & { id: string; name: string }> }
+    'erda.worktree-repos': { input: OrcaRoute & { workspaceId: string }; output: Result<{ id: string; name: string; base?: string }[]> }
+    'erda.worktree-state': { input: OrcaRoute & { id: string }; output: Result<'present' | 'deleted' | 'unknown'> }
+    'erda.session-state': { input: { sessionId: string; environment?: string }; output: Result<'present' | 'deleted' | 'unknown'> }
     'erda.agents': { output: Result<{ id: Agent; name: string; default: boolean }[]> }
-    'erda.models': { input: { workspaceId: string; agent: Agent }; output: Result<ModelOptions> }
+    'erda.models': { input: OrcaRoute & { workspaceId: string; agent: Agent }; output: Result<ModelOptions> }
     'erda.dispatch': { input: AgentTarget; output: Result<LaunchReceipt> }
     'erda.draft': { input: AgentTarget; output: Result<DraftReceipt> }
     'erda.sessions': { input: { id: string }; output: Result<SessionLinkView[]> }
-    'erda.session-candidates': { input: { workspaceId: string }; output: Result<SessionCandidate[]> }
-    'erda.session-link': { input: { id: string; sessionId: string; workspaceId: string }; output: Result<null> }
+    'erda.session-candidates': { input: OrcaRoute & { workspaceId: string }; output: Result<SessionCandidate[]> }
+    'erda.session-link': { input: OrcaRoute & { id: string; sessionId: string; workspaceId: string }; output: Result<null> }
     'erda.session-open': { input: { id: string; linkId: string }; output: Result<null> }
     'erda.images': { input: { id: string; imageId: string }; output: Result<{ src: string }> }
     'erda.start': { input: Transition; output: Result<Detail> }

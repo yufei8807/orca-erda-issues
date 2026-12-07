@@ -60,10 +60,12 @@ test('configure, list, dispatch and resolve through the native worker', async ()
     'workspace.readContext': { workspaceId: 'ws', displayName: '工作区', branch: 'dev', terminals: [] },
     'agent.launch': { terminalId: 'term' }, 'secrets.protection': { status: 'os-keyring' },
   } })
-  const launches: { workspaceId: string; agent: string; prompt: string; model?: string; effort?: string }[] = []
+  const launches: { workspaceId: string; agent: string; prompt: string; model?: string; effort?: string; environment?: string }[] = []
   const drafts: typeof launches = []
   const created: string[] = []
   const opened: string[] = []
+  let fixtureEnvironment: string | undefined
+  const repoReads: (string | undefined)[] = []
   const worker = await mountWorker({ default: orca => main.register(orca, async input => {
     launches.push(input)
     return { handle: 'chat-fixture', surface: 'chat', delivered: true }
@@ -71,7 +73,7 @@ test('configure, list, dispatch and resolve through the native worker', async ()
     drafts.push(input)
     return { kind: 'filled' }
   }, {
-    list: async () => [{ id: 'repo-1', name: '子仓', path: '/fixture/repo-1', base: 'feature/develop' }],
+    list: async (_id, environment) => { repoReads.push(environment); return [{ id: 'repo-1', name: '子仓', path: '/fixture/repo-1', base: 'feature/develop', ...(environment && { environment }) }] },
     create: async (repo, id) => {
       created.push(`${repo.id}:${id}`)
       return { id: 'new-ws', name: `erda-${id}` }
@@ -79,7 +81,7 @@ test('configure, list, dispatch and resolve through the native worker', async ()
   }, async () => ({ models: [{ id: 'fixture-model', name: '示例模型', efforts: [{ id: 'high', name: '高' }, { id: 'low', name: '低' }] }] }), {
     list: async () => [{ sessionId: 'existing', surface: 'chat', agent: 'claude', workspaceId: 'ws', workspaceName: '工作区', title: '已有会话' }],
     open: async link => { opened.push(link.sessionId || link.handle || '') },
-  }, async () => 'present') }, { host })
+  }, async () => 'present', async id => ({ id, ...(fixtureEnvironment && { environment: fixtureEnvironment }) })) }, { host })
   try {
     assert.deepEqual(await worker.request('erda.config'), { ok: true, value: { configured: false, org: 'terminus', project: '' } })
     const configured = await worker.request('erda.configure', connection)
@@ -157,6 +159,17 @@ test('configure, list, dispatch and resolve through the native worker', async ()
     assert.equal(launches.at(-1)?.model, 'fixture-model')
     assert.equal(launches.at(-1)?.effort, 'low')
     assert.deepEqual(created, ['repo-1:77', 'repo-1:77'])
+    fixtureEnvironment = 'paired-fixture'
+    const beforeRemote = launches.length
+    assert.equal((await worker.request('erda.dispatch', dispatch)).ok, false)
+    assert.equal(launches.length, beforeRemote)
+    const remote = await worker.request('erda.dispatch', { ...dispatch, environment: fixtureEnvironment, worktreeRepo: 'repo-1' })
+    assert.equal(remote.ok && remote.value.environment, fixtureEnvironment)
+    assert.equal(launches.at(-1)?.environment, fixtureEnvironment)
+    assert.equal(repoReads.at(-1), fixtureEnvironment)
+    const remoteLinks = await worker.request('erda.sessions', { id: '77' })
+    assert.ok(remoteLinks.ok && remoteLinks.value.some(row => row.environment === fixtureEnvironment))
+    fixtureEnvironment = undefined
     const start = { id: '77', updatedAt: 'v1', state: '1', target: '4' }
     assert.equal(detail.ok && detail.value.workingTarget?.id, '4')
     assert.equal((await worker.request('erda.start', { ...start, target: '2' })).ok, false)

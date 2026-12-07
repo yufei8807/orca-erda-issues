@@ -16,19 +16,30 @@ export function imageSource(mime, bytes) {
   return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`
 }
 
-export function orcaCommand(args, timeout) {
+export function environmentSelector(environment = 'local') {
+  if (typeof environment !== 'string' || !environment || environment.length > 256 || /[\u0000-\u001f]/.test(environment)) {
+    throw new Error('Orca 目标服务器无效，请刷新目标。')
+  }
+  return environment
+}
+
+export function orcaCommand(args, timeout, environment = 'local') {
+  const target = environmentSelector(environment)
   return new Promise((resolve, reject) => {
-    execFile(orcaCli(), [...args, '--environment', 'local', '--json'], { timeout, maxBuffer: 1024 * 1024 }, (_error, stdout) => {
+    // `environment list` addresses the local pairing store and rejects an
+    // explicit `--environment local`; all workspace commands remain scoped.
+    const scope = args[0] === 'environment' && args[1] === 'list' ? [] : ['--environment', target]
+    execFile(orcaCli(), [...args, ...scope, '--json'], { timeout, maxBuffer: 1024 * 1024 }, (_error, stdout) => {
       // Do not forward subprocess errors: they may include the issue text from argv.
       try { resolve(JSON.parse(stdout)) } catch { reject(new Error('Orca 未返回启动回执。')) }
     })
   })
 }
 
-const command = (args, timeout) => orcaCommand(['agent', ...args], timeout)
+const command = (args, timeout, environment) => orcaCommand(['agent', ...args], timeout, environment)
 
-export async function installedAgents() {
-  const reply = await command(['installed'], 10_000)
+export async function installedAgents(environment = 'local') {
+  const reply = await command(['installed'], 10_000, environment)
   if (!reply.ok || !Array.isArray(reply.result?.agents)) return []
   return reply.result.agents
 }
@@ -54,7 +65,7 @@ export function agentLaunchArgs(input) {
 }
 
 export async function launchAgent(input) {
-  return launchReceipt(await command(agentLaunchArgs(input), 55_000))
+  return launchReceipt(await command(agentLaunchArgs(input), 55_000, input.environment))
 }
 
 export function draftLaunchArgs(input) {
@@ -64,7 +75,7 @@ export function draftLaunchArgs(input) {
 export async function openAgentDraft(input, signal, launch = command, fill = fillAgentDraft) {
   if (signal?.aborted) throw new Error('打开草稿已取消。')
   let reply
-  try { reply = await launch(draftLaunchArgs(input), 55_000) }
+  try { reply = await launch(draftLaunchArgs(input), 55_000, input.environment) }
   catch { return { kind: 'manual', opened: false, prompt: input.prompt } }
   const outcome = reply?.result?.outcome
   const opened = reply?.ok === true && outcome?.kind === 'structured'
@@ -72,7 +83,9 @@ export async function openAgentDraft(input, signal, launch = command, fill = fil
     handle: outcome.handle, surface: opened ? 'chat' : 'terminal',
     ...(typeof outcome.sessionId === 'string' && { sessionId: outcome.sessionId }),
   } : {}
-  if (opened && !signal?.aborted && await fill(orcaCli(), { worktreeId: reply.result.worktreeId, sessionId: outcome.sessionId }, input.prompt, signal)) {
+  // Accessibility filling is verified only for this runtime's local composer. Never
+  // write into an unrelated local draft after opening a remote chat.
+  if (opened && (!input.environment || input.environment === 'local') && (!input.hostId || input.hostId === 'local') && !signal?.aborted && await fill(orcaCli(), { worktreeId: reply.result.worktreeId, sessionId: outcome.sessionId }, input.prompt, signal)) {
     return { kind: 'filled', ...identity }
   }
   return { kind: 'manual', opened, prompt: input.prompt, ...identity }
